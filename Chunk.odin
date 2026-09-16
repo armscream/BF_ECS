@@ -70,9 +70,8 @@ Chunk_Runtime_State :: enum u8 {
 // in each engine subsystem. Each subsystem (renderer extraction, server
 // replication, AI / navigation, gameplay simulation) derives its own
 // relevant set from these flags. These are intentionally not a single
-// "visibility" or "replication" state — see prompt_plan §16:
-//   "Do not make chunk state a universal visibility/replication system;
-//    each subsystem should derive its own relevant set."
+// "visibility" or "replication" state — each subsystem derives its own
+// relevant set.
 Chunk_State :: enum u8 {
 	Loaded,      // chunk assets / entities are resident
 	Active,      // participates in regular simulation

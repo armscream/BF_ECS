@@ -40,7 +40,7 @@ Component_Flag :: enum u8 {
 
 //* TYPE-ERASED COMPONENT OPERATIONS
 // These are the engine-facing operations.
-// Gameplay code should normally use typed ODE_ECS APIs: ode.add_component(&transform_table, entity). // TODO: gameplay ECS reflection in SDK.
+// Gameplay code should normally use typed ODE_ECS APIs: ode.add_component(&transform_table, entity).
 // Editor/module/reflection code can instead operate through Component_ID.
 Component_Add_Proc :: proc(table: rawptr, entity: Entity) -> rawptr
 Component_Get_Proc :: proc(table: rawptr, entity: Entity) -> rawptr
