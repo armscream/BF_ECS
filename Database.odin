@@ -1,6 +1,6 @@
 package BF_ECS
 
-import ode "/ode_ecs/src"
+import ode "ode_ecs/src"
 
 //* DATABASE KIND
 Database_Kind :: enum u8 {

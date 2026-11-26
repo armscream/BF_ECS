@@ -1,7 +1,7 @@
 // Engine/src/Modules/BF_ECS/World.odin
 package BF_ECS
 
-import ode "/ode_ecs/src"
+import ode "ode_ecs/src"
 import "base:runtime"
 
 //* DB SETTINGS

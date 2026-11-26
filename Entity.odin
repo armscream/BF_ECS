@@ -1,7 +1,7 @@
 // Engine/src/Modules/BF_ECS/Entity.odin
 package BF_ECS
 
-import ode "/ode_ecs/src"
+import ode "ode_ecs/src"
 
 //* Entity
 // BF_ECS entities are ODE_ECS entities.

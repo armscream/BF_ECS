@@ -1,6 +1,6 @@
 package BF_ECS
 
-import ode "/ode_ecs/src"
+import ode "ode_ecs/src"
 import "base:runtime"
 
 //* COMPONENT REGISTRY
@@ -52,14 +52,14 @@ component_register_table :: proc(
 	id := COMPONENT_INVALID
 	if existing, ok := registry.by_type[type_id]; ok {
 		id = existing
-	} else if existing, ok := registry.by_name[name]; ok {
+	} else if by_name_id, name_ok := registry.by_name[name]; name_ok {
 		// name collision with dif type is invalid
-		if descriptor := component_find(registry, existing); descriptor != nil {
+		if descriptor := component_find(registry, by_name_id); descriptor != nil {
 			if descriptor.type_id != type_id {
 				return COMPONENT_INVALID
 			}
 		}
-		id = existing
+		id = by_name_id
 	} else {
 		id = registry.next_id
 		registry.next_id += 1

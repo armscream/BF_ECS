@@ -22,6 +22,10 @@ Transform :: struct {
 	dirty:          bool,
 }
 
+Parent :: struct {
+	entity: Entity,
+}
+
 //* RENDERING
 
 Render_Model :: struct {
@@ -49,7 +53,26 @@ Render_Material_Override :: struct {
 
 Chunk_ID :: distinct u64
 
-CHUNK_INVALID :: Chunk_ID(0)
+// Chunk ids pack a signed (x, z, y) cell triple:
+//
+//   bits  0..21 : x  (signed 22-bit)
+//   bits 22..43 : z  (signed 22-bit)
+//   bits 44..63 : y  (signed 20-bit)
+//
+// The origin cell (0,0,0) is id 0 and is a perfectly valid chunk, so the
+// invalid sentinel cannot be zero. It also cannot be all-ones: with this
+// layout all-ones is exactly the (-1,-1,-1) cell, which is a common chunk for
+// art that crosses the origin. Instead the encoder reserves the maximum cell
+// on every axis and clamps one cell short of it, so the sentinel is
+// unreachable.
+CHUNK_XZ_MAX :: 0x1FFFFF  //  2^21 - 1
+CHUNK_XZ_MIN :: -0x200000 // -2^21
+CHUNK_Y_MAX  :: 0x7FFFF   //  2^19 - 1
+CHUNK_Y_MIN  :: -0x80000  // -2^19
+
+CHUNK_INVALID :: Chunk_ID(
+	u64(CHUNK_XZ_MAX) | (u64(CHUNK_XZ_MAX) << 22) | (u64(CHUNK_Y_MAX) << 44),
+)
 
 Chunk_Membership :: struct {
 	chunk: Chunk_ID,

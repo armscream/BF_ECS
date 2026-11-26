@@ -18,7 +18,7 @@
 package BF_ECS
 
 import "../../Core"
-import ode "/ode_ecs/src"
+import ode "ode_ecs/src"
 import "core:log"
 
 //* SYSTEM CONTEXT
@@ -178,6 +178,18 @@ ecs_register_builtin_systems :: proc(
 
 	if !ecs_register_system(api, ctx, tick) {
 		log.error("[BF_ECS] failed to register ECS.WorldTick")
+		return false
+	}
+
+	propagate := ECS_System_Description {
+		name       = ECS_SYSTEM_NAME_TRANSFORM,
+		execute    = ecs_system_transform_propagation,
+		read_mask  = Core.access_mask_empty(),
+		write_mask = Core.access_mask_empty(),
+		stage      = .Update,
+	}
+	if !ecs_register_system(api, ctx, propagate) {
+		log.error("[BF_ECS] failed to register ECS.TransformPropagation")
 		return false
 	}
 

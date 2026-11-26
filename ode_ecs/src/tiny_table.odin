@@ -436,15 +436,15 @@ package ode_ecs
             }
         }
         else {
-            tail_eid := self.rid_to_eid[tail_rid]
-            when VALIDATIONS do assert(!is_not_set(tail_eid))
+            moved_eid := self.rid_to_eid[tail_rid]
+            when VALIDATIONS do assert(!is_not_set(moved_eid))
 
             mem.copy(target, tail, T_size)
 
-            oc_maps.tt_map__add(&self.eid_to_ptr, tail_eid.ix, target)
+            oc_maps.tt_map__add(&self.eid_to_ptr, moved_eid.ix, target)
             oc_maps.tt_map__remove_found(&self.eid_to_ptr, target_item, target_slot)
 
-            self.rid_to_eid[target_rid] = tail_eid
+            self.rid_to_eid[target_rid] = moved_eid
             self.rid_to_eid[tail_rid].ix = DELETED_INDEX
 
             if self.subscribers_count > 0 {
@@ -454,10 +454,10 @@ package ode_ecs
                     if view == nil do continue
                     if !view.suspended {
                         view__remove_record(view, target_eid)
-                        view__update_component_ptr(view, self, tail_eid, target)
+                        view__update_component_ptr(view, self, moved_eid, target)
                     } else {
                         view__missed_update_for_member(view, target_eid)
-                        view__missed_update_for_member(view, tail_eid)
+                        view__missed_update_for_member(view, moved_eid)
                     }
                 }
             }

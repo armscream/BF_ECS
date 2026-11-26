@@ -7,9 +7,7 @@ package ode_core
     import "base:runtime"
 
 // Core
-    import "core:log"
-    import "core:mem"
-
+        
 ///////////////////////////////////////////////////////////////////////////////
 //
     // Mirrors the ECS-level flag (ecs.odin): -define:ECS_VALIDATIONS=false also

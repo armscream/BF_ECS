@@ -1,8 +1,8 @@
 // Engine/src/Modules/BF_ECS/Component.odin
 package BF_ECS
 
-import ode "/ode_ecs/src"
-import "base:runtime"
+import ode "ode_ecs/src"
+
 
 //* COMPONENT ID
 // this is a BF_ECS schema ID, not an ode table_id.

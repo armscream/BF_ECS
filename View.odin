@@ -1,7 +1,7 @@
 // BF_ECS/View.odin
 package BF_ECS
 
-import ode "/ode_ecs/src"
+import ode "ode_ecs/src"
 
 //* View
 // A view is a persistent query object. It is created during world/database setup and then reused every frame.

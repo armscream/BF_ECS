@@ -20,12 +20,13 @@
 
 package BF_ECS
 
-import ode "/ode_ecs/src"
+import ode "ode_ecs/src"
 
 //* BUILT-IN COMPONENT NAMES
 // Stable registry names. Renaming one is an API break for anything that
 // resolves components by name instead of by type.
 COMPONENT_NAME_TRANSFORM :: "Transform"
+COMPONENT_NAME_PARENT :: "Parent"
 COMPONENT_NAME_RENDER_MODEL :: "Render_Model"
 COMPONENT_NAME_RENDER_MATERIAL_OVERRIDE :: "Render_Material_Override"
 COMPONENT_NAME_CHUNK_MEMBERSHIP :: "Chunk_Membership"
@@ -45,6 +46,7 @@ BUILTIN_COMPONENT_DEFAULT_CAPACITY :: 4096
 // consumers can reach them through Component_Binding.
 Builtin_Tables :: struct {
 	transform:         ode.Table(Transform),
+	parent:            ode.Table(Parent),
 	render_model:      ode.Table(Render_Model),
 	material_override: ode.Table(Render_Material_Override),
 	chunk_membership:  ode.Table(Chunk_Membership),
@@ -85,6 +87,19 @@ world_register_builtin_components :: proc(
 	) {
 		return false
 	}
+
+	if !builtin_table_register(
+		Parent,
+		world,
+		.Gameplay,
+		COMPONENT_NAME_PARENT,
+		&b.parent,
+		capacity,
+		{.Runtime, .Serializable},
+	) {
+		return false
+	}
+
 
 	if !builtin_table_register(
 		Render_Model,

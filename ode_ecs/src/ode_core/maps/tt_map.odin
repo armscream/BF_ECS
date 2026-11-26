@@ -4,15 +4,12 @@
 package maps
 
 // Base
-    import "base:runtime"
-
+    
 // Core
     import "core:log"
     import "core:mem"
     import "core:testing"
-    import "core:slice"
-    import "core:math"
-
+        
 // ODE_CORE
     import oc ".."
 
@@ -163,7 +160,7 @@ package maps
         context.logger = log.create_console_logger()
         defer log.destroy_console_logger(context.logger)
 
-        allocator := context.allocator
+
         context.allocator = mem.panic_allocator() // to make sure no allocations happen outside provided allocator
 
         v1: int = 33

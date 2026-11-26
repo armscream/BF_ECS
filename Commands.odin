@@ -1,7 +1,7 @@
 // Engine/src/Modules/BF_ECS/Commands.odin
 package BF_ECS
 
-import ode "/ode_ecs/src"
+import ode "ode_ecs/src"
 
 //* Command Buffer
 // BF_ECS does not implement another command system.

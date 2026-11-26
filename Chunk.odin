@@ -370,7 +370,7 @@ chunk_index_for_each_state :: proc(
 	user_data: rawptr = nil,
 ) -> bool {
 	if !chunk_index_is_valid(index) || visit == nil do return false
-	for &rt, dense in index.runtimes {
+	for &rt in index.runtimes {
 		if state in rt.states {
 			if !visit(rt.id, &rt, user_data) do return false
 		}
@@ -547,24 +547,25 @@ chunk_index_chunk_entity_count :: #force_inline proc(index: ^Chunk_Index, id: Ch
 // Chunk_ID is encoded as a stable (x, y, z) triple packed into u64:
 //   bits  0..21 : x  (signed, ~2M cells per axis)
 //   bits 22..43 : z  (signed)
-//   bits 44..63 : y  (signed, lowest resolution reserved for map / generation)
+//   bits 44..63 : y  (signed, 20 bits reserved for map / generation)
+//
+// Coordinates are clamped one cell short of CHUNK_XZ_MAX / CHUNK_Y_MAX so the
+// encoder can never emit CHUNK_INVALID (which is reserved as that corner).
 chunk_calculate_from_position :: proc(world_pos: mth.Vec3, chunk_size: f32) -> Chunk_ID {
 	if chunk_size <= 0 do return CHUNK_INVALID
 	cell := 1.0 / chunk_size
 	cx := i64(math.floor(world_pos.x * cell))
 	cy := i64(math.floor(world_pos.y * cell))
 	cz := i64(math.floor(world_pos.z * cell))
-	// Clamp to 22-bit signed range.
-	CLAMP :: 0x1FFFFF  // 21 bits + sign
-	if cx > CLAMP  do cx = CLAMP
-	if cx < -CLAMP do cx = -CLAMP
-	if cy > CLAMP  do cy = CLAMP
-	if cy < -CLAMP do cy = -CLAMP
-	if cz > CLAMP  do cz = CLAMP
-	if cz < -CLAMP do cz = -CLAMP
+	if cx > CHUNK_XZ_MAX - 1 do cx = CHUNK_XZ_MAX - 1
+	if cx < CHUNK_XZ_MIN     do cx = CHUNK_XZ_MIN
+	if cz > CHUNK_XZ_MAX - 1 do cz = CHUNK_XZ_MAX - 1
+	if cz < CHUNK_XZ_MIN     do cz = CHUNK_XZ_MIN
+	if cy > CHUNK_Y_MAX - 1  do cy = CHUNK_Y_MAX - 1
+	if cy < CHUNK_Y_MIN      do cy = CHUNK_Y_MIN
 	xu := u64(cx) & 0x3FFFFF
 	zu := u64(cz) & 0x3FFFFF
-	yu := u64(cy) & 0x3FFFFF
+	yu := u64(cy) & 0xFFFFF
 	return Chunk_ID(xu | (zu << 22) | (yu << 44))
 }
 
@@ -574,12 +575,10 @@ chunk_calculate_bounds :: proc(id: Chunk_ID, chunk_size: f32) -> mth.AABB {
 	if chunk_size <= 0 do return mth.AABB{}
 	xu := u64(id) & 0x3FFFFF
 	zu := (u64(id) >> 22) & 0x3FFFFF
-	yu := (u64(id) >> 44) & 0x3FFFFF
-	sx :: 22
-	sy :: 22
-	cx := i64(xu) - (i64(xu & (u64(1) << (sx - 1))) << 1)
-	cy := i64(yu) - (i64(yu & (u64(1) << (sy - 1))) << 1)
-	cz := i64(zu) - (i64(zu & (u64(1) << (sx - 1))) << 1)
+	yu := (u64(id) >> 44) & 0xFFFFF
+	cx := i64(xu) - (i64(xu & (u64(1) << 21)) << 1)
+	cz := i64(zu) - (i64(zu & (u64(1) << 21)) << 1)
+	cy := i64(yu) - (i64(yu & (u64(1) << 19)) << 1)
 	return mth.AABB {
 		min = {f32(cx) * chunk_size, f32(cy) * chunk_size, f32(cz) * chunk_size},
 		max = {f32(cx + 1) * chunk_size, f32(cy + 1) * chunk_size, f32(cz + 1) * chunk_size},

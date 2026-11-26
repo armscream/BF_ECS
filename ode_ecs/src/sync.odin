@@ -59,8 +59,7 @@ package ode_ecs
 
 // Core
     import "core:mem"
-    import "core:testing"
-
+    
 // ODE
     import oc "ode_core"
 

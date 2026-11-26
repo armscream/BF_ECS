@@ -8,7 +8,7 @@ package ode_ecs
 
 // Core
     import "core:mem"
-    import "core:slice"
+
     import "core:math"
 
 // ODE

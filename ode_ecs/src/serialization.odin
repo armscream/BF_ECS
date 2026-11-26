@@ -1121,7 +1121,7 @@ package ode_ecs
             case Table_Type.Arch_Table:
                 at := cast(^Arch_Table) table
 
-                for col in at.columns {
+                for _ in at.columns {
                     cih: Snap_Arch_Column_Header
                     snap_reader__read(r, &cih, size_of(cih)) or_return
                     _ = snap_reader__bytes(r, int(cih.name_len)) or_return

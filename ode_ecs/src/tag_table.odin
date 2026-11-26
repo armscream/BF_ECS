@@ -7,8 +7,7 @@ package ode_ecs
     import "base:runtime"
 
 // Core
-    import "core:mem"
-    import "core:math"
+        import "core:math"
 
 // ODE
     import oc "ode_core"

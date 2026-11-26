@@ -11,8 +11,7 @@ package ode_ecs
 
 // ODE
     import oc "ode_core"
-    import oc_maps "ode_core/maps"
-
+    
 ///////////////////////////////////////////////////////////////////////////////
 // View
 
@@ -192,7 +191,7 @@ package ode_ecs
                 ti += 1
             } else {
                 self.tables[di] = table
-                self.tid_to_cid[table.id] = cast(view_column_id) di
+                self.tid_to_cid[table.id] = view_column_id(di)
                 self.columns[di].type_info = shared_table__type_info(table)
                 uni_bits__add(&self.bits, table.id)
                 di += 1
@@ -206,7 +205,7 @@ package ode_ecs
         if len(uniq_excludes) > 0 {
             oc.dense_arr__init(&self.excludes, len(uniq_excludes), db.allocator) or_return
             for table in uniq_excludes {
-                oc.dense_arr__add(&self.excludes, cast(^Shared_Table) table)
+                oc.dense_arr__add(&self.excludes, table)
                 if table.type == Table_Type.Tag_Table {
                     uni_bits__add(&self.exclude_tag_bits, (cast(^Tag_Table) table).id)
                 } else {
@@ -218,7 +217,7 @@ package ode_ecs
         if len(uniq_any_of) > 0 {
             oc.dense_arr__init(&self.any_of, len(uniq_any_of), db.allocator) or_return
             for table in uniq_any_of {
-                oc.dense_arr__add(&self.any_of, cast(^Shared_Table) table)
+                oc.dense_arr__add(&self.any_of, table)
                 if table.type == Table_Type.Tag_Table {
                     uni_bits__add(&self.any_of_tag_bits, (cast(^Tag_Table) table).id)
                 } else {
