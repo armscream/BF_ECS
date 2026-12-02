@@ -2,7 +2,6 @@ package BF_ECS
 
 import ode "ode_ecs/src"
 
-//* DATABASE KIND
 Database_Kind :: enum u8 {
 	Gameplay,
 	Spatial,
@@ -11,16 +10,15 @@ Database_Kind :: enum u8 {
 	Custom,
 }
 
-//* BF_ECS DATABASE
-// this is a thin ownership/identity layer around an ode database.
-// BF owns the database lifetime. ODE owns the ECS storage.
+// Thin ownership/identity layer around an ODE database. BF owns the database
+// lifetime; ODE owns the ECS storage.
 Database :: struct {
 	kind:        Database_Kind,
 	name:        string,
 	ecs:         ode.Database,
 	initialized: bool,
 }
-//* INITIALIZATION
+
 database_init :: proc(
 	db: ^Database,
 	overbase: ^ode.Overbase,
@@ -55,19 +53,19 @@ database_init :: proc(
 	db.initialized = true
 	return true
 }
-//* TERMINATION
+
 database_destroy :: proc(db: ^Database) {
 	if db == nil || !db.initialized do return
-	// This detaches the db from the shared Overbase.
+	// Detaches the db from the shared Overbase.
 	ode.terminate(&db.ecs)
 	db^ = {}
 }
-//* VALIDATION
+
 database_is_valid :: proc(db: ^Database) -> bool {
 	if db == nil || !db.initialized do return false
 	return ode.is_valid(&db.ecs)
 }
-//* DATABASE LOOKUP
+
 world_database :: #force_inline proc(world: ^World, kind: Database_Kind) -> ^Database {
 	if world == nil do return nil
 	switch kind {
@@ -87,5 +85,5 @@ world_database :: #force_inline proc(world: ^World, kind: Database_Kind) -> ^Dat
 world_database_ecs :: #force_inline proc(world: ^World, kind: Database_Kind) -> ^ode.Database {
 	db := world_database(world, kind)
 	if db == nil || !db.initialized do return nil
-	return &db.ecs 
+	return &db.ecs
 }

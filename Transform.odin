@@ -1,9 +1,5 @@
-// Engine/src/Modules/BF_ECS/Transform.odin
-//
-// Dirty-driven transform propagation. Entities with a Parent component inherit
-// their parent's world matrix; every dirty subtree is recomposed root-down
-// before render extraction runs.
-
+// Dirty-driven transform propagation: entities with a Parent component inherit
+// their parent's world matrix; dirty subtrees are recomposed root-down.
 package BF_ECS
 
 import ode "ode_ecs/src"
@@ -52,11 +48,7 @@ transform_world_from_chain :: proc(world: ^World, entity: Entity) -> mth.Mat4 {
 		e = parent
 	}
 
-	out := mth.MAT4_IDENTITY
-	for i := len(chain) - 1; i >= 0; i -= 1 {
-		out = mth.mat4_mul(out, chain[i])
-	}
-	return out
+	return mth.mat4_compose_chain(chain[:])
 }
 
 transform_propagate :: proc(world: ^World) {
@@ -84,6 +76,8 @@ transform_propagate :: proc(world: ^World) {
 		t.previous_world = t.world
 		t.world = transform_world_from_chain(world, entities[i])
 		t.dirty = false
+		// Propagated transforms must invalidate cached per-chunk render output.
+		chunk_index_touch_entity(&world.chunk_index, entities[i])
 	}
 }
 

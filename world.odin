@@ -1,10 +1,8 @@
-// Engine/src/Modules/BF_ECS/World.odin
 package BF_ECS
 
 import ode "ode_ecs/src"
 import "base:runtime"
 
-//* DB SETTINGS
 World_Database_Settings :: struct {
 	tables_capacity:          int,
 	views_capacity:           int,
@@ -13,7 +11,6 @@ World_Database_Settings :: struct {
 	command_buffers_capacity: int,
 	observers_capacity:       int,
 }
-//* WORLD SETTINGS
 World_Settings :: struct {
 	// maximum # of simultaneously alive entities.
 	entities_capacity:       u32,
@@ -53,49 +50,66 @@ WORLD_DEFAULT_SETTINGS :: World_Settings {
 	builtin_capacity        = BUILTIN_COMPONENT_DEFAULT_CAPACITY,
 }
 
-//* WORLD
 World :: struct {
 	allocator:       runtime.Allocator,
 	settings:        World_Settings,
-	// Shared entity namespace
+	// Shared entity namespace.
 	overbase:        ode.Overbase,
 	entities:        Entity_Store,
-	// ECS databases
-	gameplay:        Database, // main gameplay DB
-	spatial:         Database, // Needed in future
-	network:         Database, // Needed in future
-	editor:          Database, // Needed in future
+	// ECS databases.
+	gameplay:        Database,
+	spatial:         Database,
+	network:         Database,
+	editor:          Database,
 	custom:          Database,
-	// Persistent semantic views
+	// Persistent semantic views.
 	views:           World_Views,
-	// Global schema.
 	registry:        Component_Registry,
-	// Built-in component storage, owned by the world and published through
-	// `registry` by world_register_builtin_components.
+	// Built-in storage owned by the world, published through `registry` by
+	// world_register_builtin_components.
 	builtin:            Builtin_Tables,
 	builtin_registered: bool,
-	command_buffers: []ode.Command_Buffer, // 1 cmd buffer per scheduler worker.
+	command_buffers: []ode.Command_Buffer, // 1 per scheduler worker.
 	// Runtime chunk index: Chunk_ID -> Chunk_Runtime + entity membership.
 	chunk_index:     Chunk_Index,
-	// frame state
 	tick:            u64,
 	frame_idx:       u64,
 }
 
 World_Views :: struct {
-	// Registry of every view created via world_view_create.
+	// Every view created via world_view_create.
 	all:              [dynamic]^View,
-	// gameplay
 	transforms:       ^View,
 	render_models:    ^View,
-	// spatial
 	chunk_membership: ^View,
 	spatial_bounds:   ^View,
-	// network
 	replication:      ^View,
 }
 
-//* INITIALIZATION
+// Initializes one world-owned database against the shared entity namespace.
+@(private = "file")
+world_init_database :: proc(
+	world: ^World,
+	db: ^Database,
+	kind: Database_Kind,
+	name: string,
+	settings: World_Database_Settings,
+) -> bool {
+	return database_init(
+		db,
+		&world.overbase,
+		kind,
+		name,
+		world.allocator,
+		settings.tables_capacity,
+		settings.views_capacity,
+		settings.tables_capacity,
+		settings.pair_tables_capacity,
+		settings.command_buffers_capacity,
+		settings.observers_capacity,
+	)
+}
+
 world_create :: proc(
 	settings: World_Settings = WORLD_DEFAULT_SETTINGS,
 	allocator: runtime.Allocator = context.allocator,
@@ -103,95 +117,38 @@ world_create :: proc(
 	world := new(World, allocator)
 	world.allocator = allocator
 	world.settings = settings
-	// SHARED ENTITY NAMESPACE
 	ode.overbase_init(
 		&world.overbase,
 		settings.entities_capacity,
-		4, // Reserve room for multiple DB 
+		4, // Reserve room for multiple DBs.
 		allocator,
 	)
-	// Entity store
 	entity_store_init(&world.entities, &world.overbase)
-	// component registry
 	component_registry_init(&world.registry, allocator, settings.gameplay.tables_capacity)
-	//* GAMEPLAY
-	// This DB shares the overbase rather than creating it's own entity namespace.
-	if !database_init(
-		&world.gameplay,
-		&world.overbase,
-		.Gameplay,
-		"Gameplay",
-		allocator,
-		settings.gameplay.tables_capacity,
-		settings.gameplay.views_capacity,
-		settings.gameplay.tables_capacity,
-		settings.gameplay.pair_tables_capacity,
-		settings.gameplay.command_buffers_capacity,
-		settings.gameplay.observers_capacity,
-	) {
+
+	if !world_init_database(world, &world.gameplay, .Gameplay, "Gameplay", settings.gameplay) {
 		world_destroy(world)
 		return nil
 	}
-	//* SPATIAL
-	if !database_init(
-		&world.spatial,
-		&world.overbase,
-		.Spatial,
-		"Spatial",
-		allocator,
-		settings.spatial.tables_capacity,
-		settings.spatial.views_capacity,
-		settings.spatial.tables_capacity,
-		settings.spatial.pair_tables_capacity,
-		settings.spatial.command_buffers_capacity,
-		settings.spatial.observers_capacity,
-	) {
+	if !world_init_database(world, &world.spatial, .Spatial, "Spatial", settings.spatial) {
 		world_destroy(world)
 		return nil
 	}
-	//* NETWORK
-	if !database_init(
-		&world.network,
-		&world.overbase,
-		.Network,
-		"Network",
-		allocator,
-		settings.network.tables_capacity,
-		settings.network.views_capacity,
-		settings.network.tables_capacity,
-		settings.network.pair_tables_capacity,
-		settings.network.command_buffers_capacity,
-		settings.network.observers_capacity,
-	) {
+	if !world_init_database(world, &world.network, .Network, "Network", settings.network) {
 		world_destroy(world)
 		return nil
 	}
-	//* EDITOR
-	if !database_init(
-		&world.editor,
-		&world.overbase,
-		.Editor,
-		"Editor",
-		allocator,
-		settings.editor.tables_capacity,
-		settings.editor.views_capacity,
-		settings.editor.tables_capacity,
-		settings.editor.pair_tables_capacity,
-		settings.editor.command_buffers_capacity,
-		settings.editor.observers_capacity,
-	) {
+	if !world_init_database(world, &world.editor, .Editor, "Editor", settings.editor) {
 		world_destroy(world)
 		return nil
 	}
 
-	//* COMMAND BUFFERS
-	// The scheduler will overwrite the cap with the worker count.
+	// The scheduler overwrites the cap with its worker count.
 	if !world_init_command_buffers(world) {
 		world_destroy(world)
 		return nil
 	}
 
-	//* CHUNK INDEX
 	chunk_settings := CHUNK_INDEX_DEFAULT_SETTINGS
 	if world.settings.chunk_index != nil {
 		chunk_settings = world.settings.chunk_index^
@@ -201,12 +158,7 @@ world_create :: proc(
 		return nil
 	}
 
-	//* BUILT-IN COMPONENTS
-	// Every built-in component gets its table + registry entry here so
-	// downstream consumers (renderer extraction, replication, editor) can
-	// resolve them from the registry instead of creating storage themselves.
-	// A non-positive capacity opts out, which is only useful for tests that
-	// want to own the schema themselves.
+	// A non-positive capacity opts out (tests that own their own schema).
 	if settings.builtin_capacity > 0 {
 		if !world_register_builtin_components(world, settings.builtin_capacity) {
 			world_destroy(world)
@@ -217,10 +169,9 @@ world_create :: proc(
 	return world
 }
 
-//* DESTRUCTION
 world_destroy :: proc(world: ^World) {
 	if world == nil do return
-	// destroy persistent ECS objects
+	// ECS-owned objects must go before their databases.
 	world_destroy_views(world)
 	world_destroy_command_buffers(world)
 	chunk_index_destroy(&world.chunk_index)
@@ -237,19 +188,15 @@ world_destroy :: proc(world: ^World) {
 	free(world, world.allocator)
 }
 
-//* FRAME
 world_begin_frame :: proc(world: ^World, frame_idx: u64) {
 	if world == nil do return
 	world.frame_idx = frame_idx
 }
 world_end_frame :: proc(world: ^World) {
 	if world == nil do return
-	// Structural mutations should normally be performed through ODE_ECS, cmd buffers and replayed at the appropriate sync point.
-	// packing can then happen here, or throguh the scheduler's ECS stage.
-	// We int dont automatically pack yet. The scheduler will own that policy.
+	// Packing policy belongs to the scheduler's ECS stage; not done here yet.
 }
 
-//* ENTITY API
 world_create_entity :: proc(world: ^World) -> Entity {
 	if world == nil do return ENTITY_INVALID
 	return entity_create(&world.entities)
@@ -267,7 +214,6 @@ world_entity_count :: proc(world: ^World) -> int {
 	return entity_count(&world.entities)
 }
 
-//* COMPONENT REGISTRATION
 world_register_component :: proc(
 	$T: typeid,
 	world: ^World,
@@ -280,7 +226,6 @@ world_register_component :: proc(
 	return component_register_table(T, &world.registry, database, name, table, flags)
 }
 
-//* Command Buffer Initialization
 world_init_command_buffers :: proc(world: ^World) -> bool {
 	if world == nil do return false
 	count := world.settings.gameplay.command_buffers_capacity
@@ -302,7 +247,6 @@ world_init_command_buffers :: proc(world: ^World) -> bool {
 	}
 	return true
 }
-//* Destroy command buffers.
 world_destroy_command_buffers :: proc(world: ^World) {
 	if world == nil do return
 	for &buffer in world.command_buffers {ode.command_buffer_terminate(&buffer)}
@@ -310,19 +254,16 @@ world_destroy_command_buffers :: proc(world: ^World) {
 
 	world.command_buffers = nil
 }
-//* Worker buffer access
 world_command_buffer :: #force_inline proc(world: ^World, worker_id: int) -> ^ode.Command_Buffer {
 	if world == nil do return nil
 	if worker_id < 0 || worker_id >= len(world.command_buffers) do return nil
 	return &world.command_buffers[worker_id]
 }
-//* Reset cmd buffers after replay
 world_reset_command_buffers :: proc(world: ^World) {
 	if world == nil do return
 	for &buffer in world.command_buffers {ode.command_buffer__clear(&buffer)}
 }
 
-//* VIEWS
 world_view_create :: proc(
 	world: ^World,
 	database: Database_Kind,
@@ -344,11 +285,7 @@ world_view_create :: proc(
 	return view
 }
 
-//* CHUNK SUBSYSTEM-STATE WRAPPERS
-// Thin pass-throughs so renderer / replication / gameplay code can ask
-// the World for the relevant chunk set without reaching into the index
-// directly. Internally they delegate to the index, keeping the World
-// the single entry point for chunk access.
+// Chunk accessors delegate to the index so World stays the single entry point.
 world_chunk_index :: #force_inline proc(world: ^World) -> ^Chunk_Index {
 	if world == nil do return nil
 	if !chunk_index_is_valid(&world.chunk_index) do return nil
@@ -395,10 +332,16 @@ world_chunk_states :: proc(
 	return chunk_index_states(idx, id)
 }
 
-// Set the renderer-visible chunks: turns on .Active and .Visible in
-// one call, and turns both off if `on` is false. Streaming state is
-// untouched — callers are expected to gate this on chunk_index_get
-// returning a runtime whose `Chunk_Runtime_State` is at least .Loaded.
+// Systems that mutate a chunk-resident component in place call this so render
+// extraction drops its cached chunk. Transform writes and membership changes
+// invalidate automatically.
+world_chunk_touch_entity :: proc(world: ^World, entity: Entity) -> bool {
+	idx := world_chunk_index(world)
+	if idx == nil do return false
+	return chunk_index_touch_entity(idx, entity)
+}
+
+// Turns .Active and .Visible on or off together; streaming state is untouched.
 world_chunk_set_visible :: proc(
 	world: ^World,
 	id: Chunk_ID,
@@ -482,8 +425,10 @@ world_destroy_views :: proc(world: ^World) {
 	if world == nil do return
 	views := &world.views
 
-	for v in world.views.all {view_destroy(v)}
-	for v in world.views.all {if v != nil do free(v, world.allocator)}
+	for v in world.views.all {
+		view_destroy(v)
+		if v != nil do free(v, world.allocator)
+	}
 	delete(world.views.all)
 
 	view_destroy(views.chunk_membership)

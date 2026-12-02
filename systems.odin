@@ -1,27 +1,12 @@
-// Engine/src/Modules/BF_ECS/systems.odin
-//
-// BF_ECS system declarations.
-//
-// Systems declare data access and execution stage.
-// They do not declare threading policy.
-//
-// BF_DAG determines:
-//     - dependency ordering
-//     - parallelism
-//     - worker assignment
-//     - work stealing
-//
-// The callback receives Core.Scheduler_System_Context.
-//
-// worker_id is the worker that actually executed the system.
-
+// BF_ECS systems declare data access and execution stage; BF_DAG decides
+// ordering, parallelism, worker assignment, and work stealing. The callback
+// receives Core.Scheduler_System_Context; worker_id is the executing worker.
 package BF_ECS
 
 import "../../Core"
 import ode "ode_ecs/src"
 import "core:log"
 
-//* SYSTEM CONTEXT
 ecs_system_world :: #force_inline proc(ctx: ^Core.Scheduler_System_Context) -> ^World {
 	if ctx == nil || ctx.frame == nil do return nil
 	return cast(^World)ctx.frame.world.ptr
@@ -58,7 +43,6 @@ ecs_system_command_buffer :: #force_inline proc(
 	return world_command_buffer(world, ctx.worker_id)
 }
 
-//* SYSTEM REGISTRATION HELPERS
 ECS_System_Description :: struct {
 	name:       string,
 	execute:    ECS_System_Proc,
@@ -88,7 +72,6 @@ ecs_register_system :: proc(
 	)
 }
 
-//* ACCESS MASK HELPERS
 access_none :: #force_inline proc() -> Core.Access_Mask {
 	return Core.access_mask_empty()
 }
@@ -96,19 +79,15 @@ ecs_access_mask :: #force_inline proc(component: Component_ID) -> Core.Access_Ma
 	id := u32(component)
 	assert(id != 0, "Invalid component ID")
 
-	// Component IDs are 1-based.
-	// Access-mask bits are 0-based.
+	// Component IDs are 1-based; access-mask bits are 0-based.
 	return Core.access_mask_from_bit(id - 1)
 }
 
 ecs_access_mask_from_components :: proc(components: []Component_ID) -> Core.Access_Mask {
 	mask := Core.access_mask_empty()
-
 	for component in components {
-		component_mask := ecs_access_mask(component)
-		Core.access_mask_or(&mask, component_mask)
+		Core.access_mask_or(&mask, ecs_access_mask(component))
 	}
-
 	return mask
 }
 
@@ -120,14 +99,12 @@ ecs_system_write_access :: proc(components: []Component_ID) -> Core.Access_Mask 
 	return ecs_access_mask_from_components(components)
 }
 
-//* BUILT IN SYSTEMS
 ECS_SYSTEM_NAME_TICK :: "ECS.WorldTick"
 ecs_system_world_tick :: proc(rawptr_ctx: rawptr) {
 	if rawptr_ctx == nil do return
 
 	ctx := cast(^Core.Scheduler_System_Context)rawptr_ctx
 	world := ecs_system_world(ctx)
-
 	if world == nil do return
 
 	world.tick += 1
@@ -144,24 +121,16 @@ ecs_system_world_tick :: proc(rawptr_ctx: rawptr) {
 	}
 }
 
-//* COMMAND BUFFER REPLAY
-//* IMPORTANT:
-// Replay is NOT registered as a normal DAG system.
-//
-// Command buffers are recorded concurrently by workers and must be replayed
-// only after all recording systems have completed.
-//
-// Until BF_DAG has an explicit synchronization/barrier node, replay belongs
-// to the engine's frame synchronization point, not the ordinary system DAG.
+// Replay is not a normal DAG system: buffers are recorded concurrently by
+// workers and must replay only after all recording systems complete. Until
+// BF_DAG has an explicit barrier node, the engine's frame sync point drives it.
 ecs_replay_command_buffers :: proc(world: ^World) {
 	if world == nil do return
-
 	for i in 0 ..< len(world.command_buffers) {
 		ode.command_buffer__replay(&world.command_buffers[i])
 	}
 }
 
-//* BUILT-IN REGISTRATION
 ecs_register_builtin_systems :: proc(
 	api: ^Core.Component_Registration_API,
 	ctx: ^Core.Lib_Context,
@@ -175,7 +144,6 @@ ecs_register_builtin_systems :: proc(
 		write_mask = Core.access_mask_empty(),
 		stage      = .PreUpdate,
 	}
-
 	if !ecs_register_system(api, ctx, tick) {
 		log.error("[BF_ECS] failed to register ECS.WorldTick")
 		return false
@@ -196,5 +164,4 @@ ecs_register_builtin_systems :: proc(
 	return true
 }
 
-//* DEBUG
 BF_ECS_LOG_TICK :: false

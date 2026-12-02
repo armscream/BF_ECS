@@ -3,11 +3,8 @@ package BF_ECS
 import "../../Core"
 import mth "../../Core/BF_Math"
 
-//* ASSETS
 Asset_ID :: Core.Asset_ID
 Asset_Ref :: Core.Asset_Ref
-
-//* TRANSFORM
 
 Transform_Local :: struct {
 	position: mth.Vec3,
@@ -25,8 +22,6 @@ Transform :: struct {
 Parent :: struct {
 	entity: Entity,
 }
-
-//* RENDERING
 
 Render_Model :: struct {
 	model: Asset_Ref,
@@ -49,22 +44,12 @@ Render_Material_Override :: struct {
 	material: Asset_Ref,
 }
 
-//* SPATIAL
-
 Chunk_ID :: distinct u64
 
-// Chunk ids pack a signed (x, z, y) cell triple:
-//
-//   bits  0..21 : x  (signed 22-bit)
-//   bits 22..43 : z  (signed 22-bit)
-//   bits 44..63 : y  (signed 20-bit)
-//
-// The origin cell (0,0,0) is id 0 and is a perfectly valid chunk, so the
-// invalid sentinel cannot be zero. It also cannot be all-ones: with this
-// layout all-ones is exactly the (-1,-1,-1) cell, which is a common chunk for
-// art that crosses the origin. Instead the encoder reserves the maximum cell
-// on every axis and clamps one cell short of it, so the sentinel is
-// unreachable.
+// Chunk ids pack a signed (x, z, y) cell triple: bits 0..21 x, 22..43 z,
+// 44..63 y. The origin (0,0,0) is id 0 and all-ones is the real (-1,-1,-1)
+// cell, so the invalid sentinel is the maximum cell on every axis; the encoder
+// clamps one cell short so it is unreachable.
 CHUNK_XZ_MAX :: 0x1FFFFF  //  2^21 - 1
 CHUNK_XZ_MIN :: -0x200000 // -2^21
 CHUNK_Y_MAX  :: 0x7FFFF   //  2^19 - 1
@@ -98,8 +83,6 @@ Spatial_Flag :: enum u8 {
 	Navigable,
 }
 
-//* CAMERA
-
 Camera_Projection :: enum u8 {
 	Perspective,
 	Orthographic,
@@ -115,15 +98,11 @@ Camera :: struct {
 	exposure:     f32,
 }
 
-// Tag component marking the entity whose camera the renderer should treat
-// as the currently active one. There is at most one entity with this
-// component per world; see BF_GPU.Extraction for the active-camera
+// Marks the active camera; at most one per world. See BF_GPU.Extraction for
 // selection rules.
 Camera_Active :: struct {
 	value: bool,
 }
-
-//* LIGHTING
 
 Light_Type :: enum u8 {
 	Directional,
@@ -150,8 +129,6 @@ Light_Shadow :: struct {
 	resolution:  u32,
 }
 
-//* PARTICLES
-
 Particle_Emitter :: struct {
 	system:        Asset_Ref,
 	seed:          u64,
@@ -160,8 +137,6 @@ Particle_Emitter :: struct {
 	lifetime:      f32,
 	max_particles: u32,
 }
-
-//* PHYSICS
 
 Physics_Body :: struct {
 	body_id: u32,
@@ -176,8 +151,6 @@ Physics_Collider :: struct {
 Physics_State :: struct {
 	active: bool,
 }
-
-//* REPLICATION
 
 Replication_Mode :: enum u8 {
 	Never,

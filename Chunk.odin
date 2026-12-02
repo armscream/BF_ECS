@@ -1,20 +1,7 @@
-// Engine/src/Modules/BF_ECS/Chunk.odin
-//
-// BF_ECS runtime chunk index.
-//
-// Chunks are world-space spatial/streaming units. They are NOT:
-//   - ECS archetypes / table chunks
-//   - renderer scenes
-//   - GPU allocations
-//
-// The chunk index is the runtime accelerator over the persistent
-// `Chunk_Membership` component on the Spatial database. It owns:
-//   - the per-chunk runtime state (Unloaded..Unloading)
-//   - dense, per-chunk entity lists
-//   - a fast entity -> chunk reverse lookup
-//
-// Cross-boundary membership changes are funnelled through this module so
-// the runtime index and the Chunk_Membership component stay in sync.
+// Runtime chunk index: world-space streaming units (not ECS archetypes).
+// Accelerates the persistent Chunk_Membership component with per-chunk runtime
+// state, dense entity lists, and an entity -> chunk reverse lookup. Membership
+// changes funnel through here so the index and component stay in sync.
 
 package BF_ECS
 
@@ -22,11 +9,8 @@ import mth "../../Core/BF_Math"
 import "base:runtime"
 import "core:math"
 
-//* CHUNK FLAGS
-// Persistent flags carried by a chunk entry (`.Persistent`, `.Streamable`,
-// `.Baked`, ...). These are static metadata describing what a chunk *is*,
-// not its runtime lifecycle — see `Chunk_Runtime_State` and `Chunk_States`
-// for the per-frame / per-subsystem bits.
+// Persistent per-chunk metadata, independent of the runtime lifecycle and
+// subsystem state bits below.
 Chunk_Flags :: bit_set[Chunk_Flag]
 Chunk_Flag :: enum {
 	Persistent,
@@ -38,11 +22,7 @@ Chunk_Flag :: enum {
 	Baked,
 }
 
-//* MAP FLAGS
-// Persistent flags carried by a serialized map document (`.Persistent`,
-// `.Streamable`, `.Editor`, `.Runtime`). BF_MapDB writes the bitset into
-// the BMAP metadata section; BF_MapDB consumers use them to decide whether
-// the document is editor-only, runtime-loadable, etc.
+// Serialized into the BMAP metadata section; consumed by BF_MapDB.
 Map_Flags :: bit_set[Map_Flag]
 Map_Flag :: enum u8 {
 	Streaming,
@@ -51,11 +31,7 @@ Map_Flag :: enum u8 {
 	Runtime,
 }
 
-//* CHUNK RUNTIME STATE
-// Streaming lifecycle of a chunk. Independent from the per-subsystem
-// `Chunk_State` bits: the lifecycle describes whether the chunk is
-// physically present, while the bits describe whether it participates
-// in each subsystem (renderer / gameplay / server replication / ...).
+// Streaming lifecycle, independent of the per-subsystem Chunk_State bits.
 Chunk_Runtime_State :: enum u8 {
 	Unloaded,
 	Loading,
@@ -65,13 +41,6 @@ Chunk_Runtime_State :: enum u8 {
 	Unloading,
 }
 
-//* CHUNK SEMANTIC STATE BITS
-// Orthogonal flags describing whether a chunk is currently participating
-// in each engine subsystem. Each subsystem (renderer extraction, server
-// replication, AI / navigation, gameplay simulation) derives its own
-// relevant set from these flags. These are intentionally not a single
-// "visibility" or "replication" state — each subsystem derives its own
-// relevant set.
 Chunk_State :: enum u8 {
 	Loaded,      // chunk assets / entities are resident
 	Active,      // participates in regular simulation
@@ -82,8 +51,7 @@ Chunk_State :: enum u8 {
 }
 Chunk_States :: bit_set[Chunk_State]
 
-//* CHUNK RUNTIME
-// Per-chunk CPU-side state. Updated as chunks stream in / out.
+// Per-chunk CPU-side state, updated as chunks stream in / out.
 Chunk_Runtime :: struct {
 	id:             Chunk_ID,
 	state:          Chunk_Runtime_State,
@@ -93,13 +61,14 @@ Chunk_Runtime :: struct {
 	entity_count:   u32,
 	loaded_tick:    u64,
 	last_used_tick: u64,
+	// Monotonic, never reused. Bumped by membership changes and by
+	// chunk_index_touch[_entity] so per-chunk caches (render extraction) can
+	// skip unchanged chunks.
+	content_version: u64,
 }
 
-//* CHUNK INDEX SETTINGS
 Chunk_Index_Settings :: struct {
-	// World-space size of one chunk edge. The chunk grid is uniform and
-	// axis-aligned; chunk coordinates derive from world position via
-	// floor(pos / chunk_size). 0 disables the grid helper.
+	// World-space chunk edge; coordinates are floor(pos / chunk_size).
 	chunk_size:      f32,
 	// Initial dense-array capacity for runtimes and per-chunk entity lists.
 	initial_capacity: int,
@@ -110,7 +79,6 @@ CHUNK_INDEX_DEFAULT_SETTINGS :: Chunk_Index_Settings {
 	initial_capacity = 256,
 }
 
-//* CHUNK INDEX
 Chunk_Index :: struct {
 	allocator: runtime.Allocator,
 	settings:  Chunk_Index_Settings,
@@ -122,9 +90,12 @@ Chunk_Index :: struct {
 	chunk_entities: [dynamic][dynamic]Entity,
 	// Entity -> dense index into `chunk_entities` (NOT Chunk_ID).
 	entity_chunk:   map[Entity]int,
+	// High-water mark for content versions. Every bump hands out a value above
+	// this, so a version never repeats even after a chunk is unregistered and
+	// registered again (which resets a runtime's version).
+	next_content_version: u64,
 }
 
-//* INITIALIZATION
 chunk_index_init :: proc(
 	index: ^Chunk_Index,
 	settings: Chunk_Index_Settings = CHUNK_INDEX_DEFAULT_SETTINGS,
@@ -141,10 +112,10 @@ chunk_index_init :: proc(
 	index.runtime_by_id = make(map[Chunk_ID]int, allocator)
 	index.chunk_entities = make([dynamic][dynamic]Entity, 0, settings.initial_capacity, allocator)
 	index.entity_chunk = make(map[Entity]int, allocator)
+	index.next_content_version = 1
 	return true
 }
 
-//* DESTRUCTION
 chunk_index_destroy :: proc(index: ^Chunk_Index) {
 	if index == nil do return
 	if index.allocator.procedure == nil do return
@@ -158,15 +129,13 @@ chunk_index_destroy :: proc(index: ^Chunk_Index) {
 	index^ = {}
 }
 
-//* VALIDATION
 chunk_index_is_valid :: #force_inline proc(index: ^Chunk_Index) -> bool {
 	if index == nil do return false
 	return index.allocator.procedure != nil
 }
 
-//* REGISTER
-// Declare a chunk at runtime. Returns the dense runtime pointer (stable
-// for the lifetime of the index) or nil on failure (invalid id, duplicate).
+// Declares a chunk at runtime. Returns the dense runtime pointer (stable for
+// the index's lifetime) or nil on failure (invalid id, duplicate).
 chunk_index_register :: proc(
 	index: ^Chunk_Index,
 	id: Chunk_ID,
@@ -179,14 +148,10 @@ chunk_index_register :: proc(
 
 	dense := len(index.runtimes)
 	append(&index.runtimes, Chunk_Runtime {
-		id             = id,
-		state          = .Unloaded,
-		states         = {},
-		bounds         = bounds,
-		flags          = flags,
-		entity_count   = 0,
-		loaded_tick    = 0,
-		last_used_tick = 0,
+		id              = id,
+		bounds          = bounds,
+		flags           = flags,
+		content_version = 1,
 	})
 	list := make([dynamic]Entity, 0, 16, index.allocator)
 	append(&index.chunk_entities, list)
@@ -194,10 +159,8 @@ chunk_index_register :: proc(
 	return &index.runtimes[dense]
 }
 
-//* UNREGISTER
-// Removes a chunk from the index. Any entities currently membered to it
-// have their entity_chunk entry cleared (callers are expected to also
-// clear / replace the Chunk_Membership component).
+// Removes a chunk and clears its entities' reverse-lookup entries; callers are
+// expected to also clear/replace the Chunk_Membership component.
 chunk_index_unregister :: proc(index: ^Chunk_Index, id: Chunk_ID) -> bool {
 	if !chunk_index_is_valid(index) do return false
 	dense, ok := index.runtime_by_id[id]
@@ -216,9 +179,8 @@ chunk_index_unregister :: proc(index: ^Chunk_Index, id: Chunk_ID) -> bool {
 		index.chunk_entities[dense] = index.chunk_entities[last]
 		moved_id := index.runtimes[dense].id
 		index.runtime_by_id[moved_id] = dense
-		// The moved chunk's entity_chunk entries still point to the correct
-		// dense index because we only moved the dense storage, not the
-		// per-entity membership.
+		// Moved chunk's entity_chunk entries still point at the correct dense
+		// index; only the dense storage moved.
 	}
 	pop(&index.runtimes)
 	pop(&index.chunk_entities)
@@ -226,7 +188,6 @@ chunk_index_unregister :: proc(index: ^Chunk_Index, id: Chunk_ID) -> bool {
 	return true
 }
 
-//* LOOKUP
 chunk_index_contains :: #force_inline proc(index: ^Chunk_Index, id: Chunk_ID) -> bool {
 	if !chunk_index_is_valid(index) do return false
 	_, ok := index.runtime_by_id[id]
@@ -240,24 +201,15 @@ chunk_index_get :: #force_inline proc(index: ^Chunk_Index, id: Chunk_ID) -> ^Chu
 	return &index.runtimes[dense]
 }
 
-//* STATE
 chunk_index_set_state :: proc(index: ^Chunk_Index, id: Chunk_ID, state: Chunk_Runtime_State) -> bool {
 	rt := chunk_index_get(index, id)
 	if rt == nil do return false
 	rt.state = state
-	if state == .Loaded || state == .Active {
-		rt.loaded_tick = max(rt.loaded_tick, 0)
-	}
 	return true
 }
 
-//* SUBSYSTEM STATE BITS
-// Mutate a chunk's subsystem-state bits. These are intentionally
-// independent of `chunk_index_set_state` (which drives the streaming
-// lifecycle): the lifecycle tells you whether the chunk is physically
-// resident, the state bits tell you which subsystems should use it.
-
-// Replace the full state mask in one call.
+// Subsystem-state bits are independent of the streaming lifecycle set by
+// chunk_index_set_state.
 chunk_index_set_states :: proc(
 	index: ^Chunk_Index,
 	id: Chunk_ID,
@@ -269,7 +221,6 @@ chunk_index_set_states :: proc(
 	return true
 }
 
-// Set or clear a single state bit.
 chunk_index_toggle_state :: proc(
 	index: ^Chunk_Index,
 	id: Chunk_ID,
@@ -286,9 +237,6 @@ chunk_index_toggle_state :: proc(
 	return true
 }
 
-// Reset all subsystem bits to zero (chunk is no longer participating in
-// any subsystem). Streaming state / flags / bounds / entity membership
-// are left untouched.
 chunk_index_clear_states :: proc(index: ^Chunk_Index, id: Chunk_ID) -> bool {
 	rt := chunk_index_get(index, id)
 	if rt == nil do return false
@@ -296,7 +244,6 @@ chunk_index_clear_states :: proc(index: ^Chunk_Index, id: Chunk_ID) -> bool {
 	return true
 }
 
-// Query helpers.
 chunk_index_has_state :: proc(
 	index: ^Chunk_Index,
 	id: Chunk_ID,
@@ -316,14 +263,8 @@ chunk_index_states :: #force_inline proc(
 	return rt.states
 }
 
-//* ACTIVE / VISIBLE CHUNK SETS
-// Each subsystem derives its own relevant chunk set from these flags.
-// Renderer extraction is expected to consume the *Visible* set; gameplay
-// simulation consumes *Simulated*; the server consumes *Replicated*; AI
-// consumes *Navigable*. Counters are O(N) but allocation-free; iteration
-// uses a callback so consumers can avoid per-frame allocation.
-
-// Number of chunks currently flagged with `state`.
+// Counters are O(N) but allocation-free; iteration uses a callback so consumers
+// can avoid per-frame allocation.
 chunk_index_state_count :: proc(index: ^Chunk_Index, state: Chunk_State) -> int {
 	if !chunk_index_is_valid(index) do return 0
 	n := 0
@@ -429,13 +370,7 @@ chunk_index_collect_state :: proc(
 	allocator: runtime.Allocator = context.allocator,
 ) -> []Chunk_ID {
 	if !chunk_index_is_valid(index) do return nil
-	out: [dynamic]Chunk_ID
-	out = make(
-		[dynamic]Chunk_ID,
-		0,
-		chunk_index_state_count(index, state),
-		allocator,
-	)
+	out := make([dynamic]Chunk_ID, 0, chunk_index_state_count(index, state), allocator)
 	for &rt in index.runtimes {
 		if state in rt.states do append(&out, rt.id)
 	}
@@ -456,15 +391,8 @@ chunk_index_collect_visible :: #force_inline proc(
 	return chunk_index_collect_state(index, .Visible, allocator)
 }
 
-//* MEMBERSHIP
-// Set an entity's chunk. Handles cross-boundary transitions:
-//   - if the entity already had a chunk, it is removed from that chunk
-//   - the new chunk's entity list is updated
-//   - the entity_chunk reverse map is updated atomically
-//   - the entity's per-chunk entity_count is kept consistent
-// new_chunk == CHUNK_INVALID clears membership without reassigning.
-// If new_chunk is neither CHUNK_INVALID nor a registered chunk, the call
-// fails and the entity's prior membership is left untouched.
+// new_chunk == CHUNK_INVALID clears membership. An unregistered new_chunk fails
+// without touching the entity's prior membership.
 chunk_index_set_entity_chunk :: proc(
 	index: ^Chunk_Index,
 	entity: Entity,
@@ -474,7 +402,6 @@ chunk_index_set_entity_chunk :: proc(
 	if entity == ENTITY_INVALID do return false
 
 	if new_chunk == CHUNK_INVALID {
-		// Pure clear.
 		chunk_index_remove_from_prev(index, entity)
 		return true
 	}
@@ -488,11 +415,47 @@ chunk_index_set_entity_chunk :: proc(
 	list := &index.chunk_entities[dense]
 	append(list, entity)
 	index.runtimes[dense].entity_count += 1
+	index.runtimes[dense].content_version = chunk_index_bump_version(index)
 	index.entity_chunk[entity] = dense
 	return true
 }
 
-//* INTERNAL
+// Systems that mutate a chunk-resident component in place must call one of
+// these helpers so per-chunk caches re-read the chunk; membership changes bump
+// the version automatically.
+chunk_index_touch :: proc(index: ^Chunk_Index, id: Chunk_ID) -> bool {
+	rt := chunk_index_get(index, id)
+	if rt == nil do return false
+	rt.content_version = chunk_index_bump_version(index)
+	return true
+}
+
+chunk_index_touch_entity :: proc(index: ^Chunk_Index, entity: Entity) -> bool {
+	if !chunk_index_is_valid(index) do return false
+	dense, ok := index.entity_chunk[entity]
+	if !ok do return false
+	if dense < 0 || dense >= len(index.runtimes) do return false
+	index.runtimes[dense].content_version = chunk_index_bump_version(index)
+	return true
+}
+
+chunk_index_content_version :: #force_inline proc(
+	index: ^Chunk_Index,
+	id: Chunk_ID,
+) -> u64 {
+	rt := chunk_index_get(index, id)
+	if rt == nil do return 0
+	return rt.content_version
+}
+
+// Hands out a value above the global high-water mark, so a version cached for a
+// chunk id is never reused by a rebuilt chunk.
+@(private = "file")
+chunk_index_bump_version :: #force_inline proc(index: ^Chunk_Index) -> u64 {
+	index.next_content_version += 1
+	return index.next_content_version
+}
+
 @(private = "file")
 chunk_index_remove_from_prev :: proc(index: ^Chunk_Index, entity: Entity) {
 	prev_dense, had := index.entity_chunk[entity]
@@ -508,13 +471,14 @@ chunk_index_remove_from_prev :: proc(index: ^Chunk_Index, entity: Entity) {
 			if index.runtimes[prev_dense].entity_count > 0 {
 				index.runtimes[prev_dense].entity_count -= 1
 			}
+			index.runtimes[prev_dense].content_version = chunk_index_bump_version(index)
 			break
 		}
 	}
 	delete_key(&index.entity_chunk, entity)
 }
 
-// Clear an entity's chunk membership. Idempotent.
+// Idempotent.
 chunk_index_clear_entity :: proc(index: ^Chunk_Index, entity: Entity) -> bool {
 	if !chunk_index_is_valid(index) do return false
 	return chunk_index_set_entity_chunk(index, entity, CHUNK_INVALID)
@@ -542,15 +506,9 @@ chunk_index_chunk_entity_count :: #force_inline proc(index: ^Chunk_Index, id: Ch
 	return len(index.chunk_entities[dense])
 }
 
-//* CHUNK GRID HELPERS
-// Compute the Chunk_ID that contains `world_pos` for the given chunk_size.
-// Chunk_ID is encoded as a stable (x, y, z) triple packed into u64:
-//   bits  0..21 : x  (signed, ~2M cells per axis)
-//   bits 22..43 : z  (signed)
-//   bits 44..63 : y  (signed, 20 bits reserved for map / generation)
-//
-// Coordinates are clamped one cell short of CHUNK_XZ_MAX / CHUNK_Y_MAX so the
-// encoder can never emit CHUNK_INVALID (which is reserved as that corner).
+// See Chunk_ID in Schema.odin for the bit layout. Coordinates are clamped one
+// cell short of CHUNK_XZ_MAX / CHUNK_Y_MAX so the encoder never emits
+// CHUNK_INVALID.
 chunk_calculate_from_position :: proc(world_pos: mth.Vec3, chunk_size: f32) -> Chunk_ID {
 	if chunk_size <= 0 do return CHUNK_INVALID
 	cell := 1.0 / chunk_size
@@ -569,8 +527,7 @@ chunk_calculate_from_position :: proc(world_pos: mth.Vec3, chunk_size: f32) -> C
 	return Chunk_ID(xu | (zu << 22) | (yu << 44))
 }
 
-// Inverse of chunk_calculate_from_position: produce the world-space AABB
-// of a chunk given its id and chunk_size.
+// Inverse of chunk_calculate_from_position.
 chunk_calculate_bounds :: proc(id: Chunk_ID, chunk_size: f32) -> mth.AABB {
 	if chunk_size <= 0 do return mth.AABB{}
 	xu := u64(id) & 0x3FFFFF
