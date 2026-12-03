@@ -66,6 +66,25 @@ component_get_table :: proc($T: typeid, table: rawptr, entity: Entity) -> rawptr
 	t := cast(^ode.Table(T))table
 	return cast(rawptr)ode.get_component(t, entity)
 }
+
+// Direct typed access through a raw table pointer. Unlike the type-erased
+// Component_Get_Proc, this is a static call the compiler can inline on the
+// extraction hot path.
+component_get_typed :: #force_inline proc($T: typeid, table: rawptr, entity: Entity) -> ^T {
+	t := cast(^ode.Table(T))table
+	return ode.table__get_component_by_entity(t, entity)
+}
+
+// Contiguous storage access for systems that walk a whole table. Returned
+// slices are only valid until the next structural change to the table.
+component_table_slice_typed :: #force_inline proc($T: typeid, table: rawptr) -> []T {
+	t := cast(^ode.Table(T))table
+	return ode.table__slice(t)
+}
+component_table_entities_typed :: #force_inline proc($T: typeid, table: rawptr) -> []Entity {
+	t := cast(^ode.Table(T))table
+	return ode.table__entities_slice(t)
+}
 component_has_table :: proc($T: typeid, table: rawptr, entity: Entity) -> bool {
 	t := cast(^ode.Table(T))table
 	return ode.has_component(t, entity)

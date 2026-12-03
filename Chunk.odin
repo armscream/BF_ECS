@@ -72,12 +72,19 @@ Chunk_Index_Settings :: struct {
 	chunk_size:      f32,
 	// Initial dense-array capacity for runtimes and per-chunk entity lists.
 	initial_capacity: int,
+	// Dense entity reverse-lookup capacity, indexed by entity_id.ix. Grows on
+	// demand, so this is only the initial allocation.
+	entity_capacity:  int,
 }
 
 CHUNK_INDEX_DEFAULT_SETTINGS :: Chunk_Index_Settings {
 	chunk_size       = 64.0,
 	initial_capacity = 256,
+	entity_capacity  = 65_536,
 }
+
+// Sentinel for "entity is not in a chunk" in the dense reverse-lookup arrays.
+CHUNK_ENTITY_NONE :: i32(-1)
 
 Chunk_Index :: struct {
 	allocator: runtime.Allocator,
@@ -88,8 +95,16 @@ Chunk_Index :: struct {
 	runtime_by_id:  map[Chunk_ID]int,
 	// Per-chunk entity lists, parallel to `runtimes`.
 	chunk_entities: [dynamic][dynamic]Entity,
-	// Entity -> dense index into `chunk_entities` (NOT Chunk_ID).
-	entity_chunk:   map[Entity]int,
+	// Dense entity reverse lookup: entity_id.ix -> dense index into
+	// `chunk_entities` (NOT Chunk_ID), or CHUNK_ENTITY_NONE.
+	entity_chunk:   []i32,
+	// Dense slot within the owning chunk's entity list, or CHUNK_ENTITY_NONE.
+	// Gives O(1) membership removal instead of a per-chunk linear scan.
+	entity_slot:    []i32,
+	// Generation of the entity that owns each dense slot. Entity ids are
+	// recycled with a bumped generation; validating it keeps a stale entry for
+	// a destroyed entity from aliasing a new entity that reuses the same ix.
+	entity_gen:     []u32,
 	// High-water mark for content versions. Every bump hands out a value above
 	// this, so a version never repeats even after a chunk is unregistered and
 	// registered again (which resets a runtime's version).
@@ -104,6 +119,7 @@ chunk_index_init :: proc(
 	if index == nil do return false
 	if index.allocator.procedure != nil do return false
 	if settings.initial_capacity < 0 do return false
+	if settings.entity_capacity < 0 do return false
 	if settings.chunk_size < 0 do return false
 
 	index.allocator = allocator
@@ -111,8 +127,39 @@ chunk_index_init :: proc(
 	index.runtimes = make([dynamic]Chunk_Runtime, 0, settings.initial_capacity, allocator)
 	index.runtime_by_id = make(map[Chunk_ID]int, allocator)
 	index.chunk_entities = make([dynamic][dynamic]Entity, 0, settings.initial_capacity, allocator)
-	index.entity_chunk = make(map[Entity]int, allocator)
+	index.entity_chunk = make([]i32, settings.entity_capacity, allocator)
+	index.entity_slot = make([]i32, settings.entity_capacity, allocator)
+	index.entity_gen = make([]u32, settings.entity_capacity, allocator)
+	for &value in index.entity_chunk do value = CHUNK_ENTITY_NONE
+	for &value in index.entity_slot do value = CHUNK_ENTITY_NONE
 	index.next_content_version = 1
+	return true
+}
+
+// Grows the dense reverse-lookup arrays so `eid_ix` is addressable. Idempotent
+// and allocation-free once the capacity covers the id.
+@(private = "file")
+chunk_index_ensure_entity_capacity :: proc(index: ^Chunk_Index, eid_ix: int) -> bool {
+	if eid_ix < 0 do return false
+	if eid_ix < len(index.entity_chunk) do return true
+
+	new_cap := max(len(index.entity_chunk), 64)
+	for new_cap <= eid_ix do new_cap *= 2
+
+	new_chunk := make([]i32, new_cap, index.allocator)
+	new_slot := make([]i32, new_cap, index.allocator)
+	new_gen := make([]u32, new_cap, index.allocator)
+	for &value in new_chunk do value = CHUNK_ENTITY_NONE
+	for &value in new_slot do value = CHUNK_ENTITY_NONE
+	copy(new_chunk, index.entity_chunk)
+	copy(new_slot, index.entity_slot)
+	copy(new_gen, index.entity_gen)
+	delete(index.entity_chunk, index.allocator)
+	delete(index.entity_slot, index.allocator)
+	delete(index.entity_gen, index.allocator)
+	index.entity_chunk = new_chunk
+	index.entity_slot = new_slot
+	index.entity_gen = new_gen
 	return true
 }
 
@@ -125,7 +172,9 @@ chunk_index_destroy :: proc(index: ^Chunk_Index) {
 	delete(index.chunk_entities)
 	delete(index.runtimes)
 	delete(index.runtime_by_id)
-	delete(index.entity_chunk)
+	delete(index.entity_chunk, index.allocator)
+	delete(index.entity_slot, index.allocator)
+	delete(index.entity_gen, index.allocator)
 	index^ = {}
 }
 
@@ -168,7 +217,12 @@ chunk_index_unregister :: proc(index: ^Chunk_Index, id: Chunk_ID) -> bool {
 
 	list := index.chunk_entities[dense]
 	for entity in list {
-		delete_key(&index.entity_chunk, entity)
+		if entity.ix >= 0 && entity.ix < len(index.entity_chunk) {
+			if int(index.entity_chunk[entity.ix]) == dense {
+				index.entity_chunk[entity.ix] = CHUNK_ENTITY_NONE
+				index.entity_slot[entity.ix] = CHUNK_ENTITY_NONE
+			}
+		}
 	}
 	delete(list)
 
@@ -179,8 +233,16 @@ chunk_index_unregister :: proc(index: ^Chunk_Index, id: Chunk_ID) -> bool {
 		index.chunk_entities[dense] = index.chunk_entities[last]
 		moved_id := index.runtimes[dense].id
 		index.runtime_by_id[moved_id] = dense
-		// Moved chunk's entity_chunk entries still point at the correct dense
-		// index; only the dense storage moved.
+		// The moved chunk's entities must now resolve to `dense`, not `last`.
+		// Guard on the old dense index so a stale entry for a recycled id is not
+		// rewritten.
+		for entity in index.chunk_entities[dense] {
+			if entity.ix >= 0 && entity.ix < len(index.entity_chunk) {
+				if int(index.entity_chunk[entity.ix]) == last {
+					index.entity_chunk[entity.ix] = i32(dense)
+				}
+			}
+		}
 	}
 	pop(&index.runtimes)
 	pop(&index.chunk_entities)
@@ -408,15 +470,19 @@ chunk_index_set_entity_chunk :: proc(
 
 	dense, ok := index.runtime_by_id[new_chunk]
 	if !ok do return false
+	if !chunk_index_ensure_entity_capacity(index, entity.ix) do return false
 
 	// Validate the new chunk before mutating the old one.
 	chunk_index_remove_from_prev(index, entity)
 
 	list := &index.chunk_entities[dense]
+	slot := len(list)
 	append(list, entity)
 	index.runtimes[dense].entity_count += 1
 	index.runtimes[dense].content_version = chunk_index_bump_version(index)
-	index.entity_chunk[entity] = dense
+	index.entity_chunk[entity.ix] = i32(dense)
+	index.entity_slot[entity.ix] = i32(slot)
+	index.entity_gen[entity.ix] = u32(entity.gen)
 	return true
 }
 
@@ -432,9 +498,10 @@ chunk_index_touch :: proc(index: ^Chunk_Index, id: Chunk_ID) -> bool {
 
 chunk_index_touch_entity :: proc(index: ^Chunk_Index, entity: Entity) -> bool {
 	if !chunk_index_is_valid(index) do return false
-	dense, ok := index.entity_chunk[entity]
-	if !ok do return false
+	if entity.ix < 0 || entity.ix >= len(index.entity_chunk) do return false
+	dense := int(index.entity_chunk[entity.ix])
 	if dense < 0 || dense >= len(index.runtimes) do return false
+	if index.entity_gen[entity.ix] != u32(entity.gen) do return false
 	index.runtimes[dense].content_version = chunk_index_bump_version(index)
 	return true
 }
@@ -458,24 +525,48 @@ chunk_index_bump_version :: #force_inline proc(index: ^Chunk_Index) -> u64 {
 
 @(private = "file")
 chunk_index_remove_from_prev :: proc(index: ^Chunk_Index, entity: Entity) {
-	prev_dense, had := index.entity_chunk[entity]
-	if !had do return
-	if prev_dense < 0 || prev_dense >= len(index.chunk_entities) {
-		delete_key(&index.entity_chunk, entity)
+	if entity.ix < 0 || entity.ix >= len(index.entity_chunk) do return
+	prev_dense := int(index.entity_chunk[entity.ix])
+	if prev_dense < 0 do return
+	if prev_dense >= len(index.chunk_entities) {
+		index.entity_chunk[entity.ix] = CHUNK_ENTITY_NONE
+		index.entity_slot[entity.ix] = CHUNK_ENTITY_NONE
 		return
 	}
+
 	prev_list := &index.chunk_entities[prev_dense]
-	for i in 0 ..< len(prev_list) {
-		if prev_list[i] == entity {
-			ordered_remove(prev_list, i)
-			if index.runtimes[prev_dense].entity_count > 0 {
-				index.runtimes[prev_dense].entity_count -= 1
+	slot := int(index.entity_slot[entity.ix])
+	if slot < 0 || slot >= len(prev_list) || prev_list[slot].ix != entity.ix {
+		// Defensive fallback for a corrupt/stale slot cache. Membership is per
+		// dense index, so compare ix (not generation): a destroyed entity's
+		// stale entry must still be removed when its ix is reused.
+		slot = -1
+		for i in 0 ..< len(prev_list) {
+			if prev_list[i].ix == entity.ix {
+				slot = i
+				break
 			}
-			index.runtimes[prev_dense].content_version = chunk_index_bump_version(index)
-			break
 		}
 	}
-	delete_key(&index.entity_chunk, entity)
+
+	if slot >= 0 {
+		last := len(prev_list) - 1
+		if slot != last {
+			moved := prev_list[last]
+			prev_list[slot] = moved
+			if moved.ix >= 0 && moved.ix < len(index.entity_slot) {
+				index.entity_slot[moved.ix] = i32(slot)
+			}
+		}
+		pop(prev_list)
+		if index.runtimes[prev_dense].entity_count > 0 {
+			index.runtimes[prev_dense].entity_count -= 1
+		}
+		index.runtimes[prev_dense].content_version = chunk_index_bump_version(index)
+	}
+
+	index.entity_chunk[entity.ix] = CHUNK_ENTITY_NONE
+	index.entity_slot[entity.ix] = CHUNK_ENTITY_NONE
 }
 
 // Idempotent.
@@ -486,9 +577,10 @@ chunk_index_clear_entity :: proc(index: ^Chunk_Index, entity: Entity) -> bool {
 
 chunk_index_entity_chunk :: #force_inline proc(index: ^Chunk_Index, entity: Entity) -> Chunk_ID {
 	if !chunk_index_is_valid(index) do return CHUNK_INVALID
-	dense, ok := index.entity_chunk[entity]
-	if !ok do return CHUNK_INVALID
+	if entity.ix < 0 || entity.ix >= len(index.entity_chunk) do return CHUNK_INVALID
+	dense := int(index.entity_chunk[entity.ix])
 	if dense < 0 || dense >= len(index.runtimes) do return CHUNK_INVALID
+	if index.entity_gen[entity.ix] != u32(entity.gen) do return CHUNK_INVALID
 	return index.runtimes[dense].id
 }
 

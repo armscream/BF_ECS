@@ -649,6 +649,50 @@ package ode_ecs
         return nil
     }
 
+    // table__reserve grows a plain Table's backing storage to `new_cap` rows and
+    // repairs every subscriber view's cached row pointers. Illegal while the
+    // table is group-owned or has live iterators/slices over its rows, so call
+    // at a sync/frame boundary. `new_cap` must not exceed the overbase id
+    // capacity, which is what eid_to_rid is sized from.
+    table__reserve :: proc(self: ^Table($T), new_cap: int) -> Error {
+        when VALIDATIONS {
+            assert(self != nil)
+            assert(self.state == Object_State.Normal)
+            assert(new_cap > 0)
+        }
+
+        if self.state != Object_State.Normal do return API_Error.Object_Invalid
+        if self.owner != nil do return API_Error.Cannot_Pause_Table_Owned_By_Group
+        if new_cap > self.db.overbase.id_factory.cap do return oc.Core_Error.Container_Is_Full
+        if new_cap <= self.cap do return nil
+
+        used := table_raw__len(cast(^Table_Raw) self)
+
+        // Allocate both growth buffers before mutating anything so a failure
+        // leaves the table untouched.
+        new_rows := make([]T, new_cap, self.db.allocator) or_return
+        new_rid := make([]entity_id, new_cap, self.db.allocator) or_return
+
+        if used > 0 {
+            mem.copy(raw_data(new_rows), raw_data(self.rows), used * size_of(T))
+            mem.copy(raw_data(new_rid), raw_data(self.rid_to_eid), used * size_of(entity_id))
+        }
+        for i := used; i < new_cap; i += 1 do new_rid[i].ix = DELETED_INDEX
+
+        delete(self.rows, self.db.allocator)
+        delete(self.rid_to_eid, self.db.allocator)
+
+        self.rows = new_rows[:used]
+        self.rid_to_eid = new_rid
+        self.cap = new_cap
+
+        for view in self.subscribers.items {
+            if verr := view__on_table_reserved(view, cast(^Shared_Table) self); verr != nil do return verr
+        }
+
+        return nil
+    }
+
     table__terminate :: proc(self: ^Table($T)) -> Error {
         when VALIDATIONS {
             assert(self != nil)

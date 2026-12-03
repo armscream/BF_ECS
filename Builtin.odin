@@ -95,3 +95,28 @@ world_builtin_tables :: #force_inline proc(world: ^World) -> ^Builtin_Tables {
 	if world == nil || !world.builtin_registered do return nil
 	return &world.builtin
 }
+
+// world_reserve_builtin grows every built-in table to at least `capacity` rows
+// and repairs any attached views. Clamped to the world's entity capacity: a
+// table cannot hold more rows than the overbase can index (eid_to_rid is sized
+// from it). Call at a frame boundary, not while iterating builtin slices.
+world_reserve_builtin :: proc(world: ^World, capacity: int) -> bool {
+	if world == nil || !world.builtin_registered do return false
+	cap := min(capacity, int(world.settings.entities_capacity))
+	if cap <= 0 do return false
+
+	b := &world.builtin
+	if ode.table__reserve(&b.transform, cap) != nil do return false
+	if ode.table__reserve(&b.parent, cap) != nil do return false
+	if ode.table__reserve(&b.render_model, cap) != nil do return false
+	if ode.table__reserve(&b.material_override, cap) != nil do return false
+	if ode.table__reserve(&b.camera, cap) != nil do return false
+	if ode.table__reserve(&b.camera_active, cap) != nil do return false
+	if ode.table__reserve(&b.light, cap) != nil do return false
+	if ode.table__reserve(&b.chunk_membership, cap) != nil do return false
+	if ode.table__reserve(&b.spatial_bounds, cap) != nil do return false
+	if ode.table__reserve(&b.spatial_state, cap) != nil do return false
+
+	world.settings.builtin_capacity = cap
+	return true
+}

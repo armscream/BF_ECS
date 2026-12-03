@@ -7,6 +7,7 @@ package ode_ecs
     import "base:runtime"
 
 // Core
+    import "core:mem"
     import "core:slice"
 
 // ODE
@@ -779,6 +780,59 @@ package ode_ecs
         } else {
             if !view__filter_match_private(self, int(rid)) {
                 view__remove_record(self, eid)
+            }
+        }
+
+        return nil
+    }
+
+    // view__on_table_reserved is called by table__reserve after a table's rows
+    // backing store moved. It grows the view's per-column caches to the new
+    // minimum capacity (a table that did not grow keeps the old cap) and rewrites
+    // the moved table's cached row pointers.
+    @(private)
+    view__on_table_reserved :: proc(self: ^View, table: ^Shared_Table) -> Error {
+        new_cap := max(int)
+        for t in self.tables do if c := shared_table__cap(t); c < new_cap do new_cap = c
+        for t in self.tags do if c := shared_table__cap(cast(^Shared_Table) t); c < new_cap do new_cap = c
+
+        if new_cap > self.cap {
+            for &col in self.columns {
+                resized := make([]rawptr, new_cap + 1, self.db.allocator) or_return
+                if self.len > 0 do mem.copy(raw_data(resized), raw_data(col.rows), self.len * size_of(rawptr))
+                delete(col.rows, self.db.allocator)
+                col.rows = resized
+            }
+            for &col in self.arch_columns.items {
+                resized := make([]rawptr, new_cap + 1, self.db.allocator) or_return
+                if self.len > 0 do mem.copy(raw_data(resized), raw_data(col.rows), self.len * size_of(rawptr))
+                delete(col.rows, self.db.allocator)
+                col.rows = resized
+            }
+            resized_rid := make([]entity_id, new_cap + 1, self.db.allocator) or_return
+            if self.len > 0 do mem.copy(raw_data(resized_rid), raw_data(self.rid_to_eid), self.len * size_of(entity_id))
+            delete(self.rid_to_eid, self.db.allocator)
+            self.rid_to_eid = resized_rid
+            self.cap = new_cap
+        }
+
+        cid := self.tid_to_cid[table.id]
+        if cid != DELETED_INDEX {
+            raw := cast(^Table_Raw) table
+            for row in 0 ..< self.len {
+                eid := self.rid_to_eid[row]
+                if eid.ix < 0 {
+                    self.columns[cid].rows[row] = nil
+                    continue
+                }
+                rid := raw.eid_to_rid[eid.ix]
+                self.columns[cid].rows[row] =
+                    rid == TABLE_NO_RID ? nil : table_raw__rid_to_ptr_sized(raw, rid, raw.type_info.size)
+            }
+            // Row order is unchanged, but re-validate the dense shortcut once.
+            if self.dense_cols[cid] == View_Dense_State.Aligned && !view__dense_col_rescan(self, int(cid)) {
+                self.dense_cols[cid] = View_Dense_State.Misaligned
+                self.dense_state = View_Dense_State.Misaligned
             }
         }
 

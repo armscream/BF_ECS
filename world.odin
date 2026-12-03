@@ -44,8 +44,13 @@ WORLD_DEFAULT_SETTINGS :: World_Settings {
 	spatial                 = WORLD_DEFAULT_DATABASE_SETTINGS,
 	network                 = WORLD_DEFAULT_DATABASE_SETTINGS,
 	editor                  = WORLD_DEFAULT_DATABASE_SETTINGS,
-	command_buffer_commands = 1024,
-	command_buffer_payload  = 1024 * 64,
+	// Command buffers are preallocated and never grow: `command_buffer__append`
+	// and `command_buffer__record_add` return Container_Is_Full once the fixed
+	// `commands`/`payload` slices are exhausted. One buffer is allocated per
+	// scheduler worker, so keep the default modest and raise it in project
+	// settings for systems that record many structural commands per frame.
+	command_buffer_commands = 128,
+	command_buffer_payload  = 4 * 1024,
 	initial_view_capacity   = 64,
 	builtin_capacity        = BUILTIN_COMPONENT_DEFAULT_CAPACITY,
 }
@@ -72,6 +77,9 @@ World :: struct {
 	command_buffers: []ode.Command_Buffer, // 1 per scheduler worker.
 	// Runtime chunk index: Chunk_ID -> Chunk_Runtime + entity membership.
 	chunk_index:     Chunk_Index,
+	// Per-frame transform dirty classification scratch (one byte per transform
+	// row). Reused across frames to keep propagation allocation-free.
+	transform_dirty_scratch: []u8,
 	tick:            u64,
 	frame_idx:       u64,
 }
@@ -175,6 +183,9 @@ world_destroy :: proc(world: ^World) {
 	world_destroy_views(world)
 	world_destroy_command_buffers(world)
 	chunk_index_destroy(&world.chunk_index)
+	if world.transform_dirty_scratch != nil {
+		delete(world.transform_dirty_scratch, world.allocator)
+	}
 
 	database_destroy(&world.editor)
 	database_destroy(&world.network)
